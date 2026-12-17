@@ -1,0 +1,54 @@
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-image-signature
+  annotations:
+    policies.kyverno.io/title: Verify helm-rest-api image signatures
+    policies.kyverno.io/category: Software Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/minversion: 1.20.0
+    policies.kyverno.io/description: >-
+      Admits the helm-rest-api image only when it carries a Cosign keyless
+      signature created by this repository's build-main or release-prod
+      workflow (GitHub Actions OIDC identity, recorded in the Rekor
+      transparency log). Matching images are pinned to their digest. Images
+      published before signing was added are rejected.
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchImageReferences:
+    - glob: ghcr.io/ahmedbadawy4/helm-rest-api:*
+    - glob: ghcr.io/ahmedbadawy4/helm-rest-api@*
+  validationConfigurations:
+    mutateDigest: true
+    verifyDigest: false
+    required: true
+  attestors:
+    - name: github
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: '^https://github\.com/ahmedbadawy4/helm-rest-api/\.github/workflows/(build-main\.yml@refs/heads/main|release-prod\.yml@refs/tags/v.+)$'
+        ctlog:
+          url: https://rekor.sigstore.dev
+  variables:
+    - name: appImages
+      expression: >-
+        (images.?containers.orValue([]) + images.?initContainers.orValue([]) +
+        images.?ephemeralContainers.orValue([])).filter(image,
+        image.startsWith('ghcr.io/ahmedbadawy4/helm-rest-api'))
+  validations:
+    - expression: >-
+        variables.appImages.map(image,
+        verifyImageSignatures(image, [attestors.github])).all(count, count > 0)
+      message: The helm-rest-api image must be signed by this repository's release workflows.

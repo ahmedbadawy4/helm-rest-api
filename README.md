@@ -1,8 +1,9 @@
 # helm-rest-api
 
 [![CI](https://github.com/ahmedbadawy4/helm-rest-api/actions/workflows/pr-checks.yml/badge.svg)](https://github.com/ahmedbadawy4/helm-rest-api/actions/workflows/pr-checks.yml)
+[![Security](https://github.com/ahmedbadawy4/helm-rest-api/actions/workflows/security.yml/badge.svg)](https://github.com/ahmedbadawy4/helm-rest-api/actions/workflows/security.yml)
 
-A Helm chart to deploy a stateless REST API publicly on Kubernetes. This is a reference setup: a small FastAPI service, a chart with dev and prod values, and GitHub Actions that lint, scan and publish the image. See [Limits](#limits) for what it leaves to the environment.
+A Helm chart to deploy a stateless REST API publicly on Kubernetes. This is a reference setup: a small FastAPI service, a chart with dev and prod values, and GitHub Actions that lint, scan, sign and publish the image, with Kyverno admission policies for the cluster. See [Supply chain security](#supply-chain-security) and [Limits](#limits) for what it covers and what it leaves to the environment.
 
 ## Local (Docker via Make)
 
@@ -183,6 +184,59 @@ The app exposes `/health` for probes and `/metrics` for Prometheus. For producti
 - Run as non-root user, drop Linux capabilities, seccomp RuntimeDefault
 - Read-only root filesystem with writable `/tmp`
 - Filesystem and image scanning (Trivy), Dockerfile linting (Hadolint), and chart checks (Helm lint, Kubeconform) on every pull request
+- Static analysis (Semgrep), SBOMs (Syft), keyless image signing (Cosign) and admission policies (Kyverno), described next
+
+## Supply chain security
+
+Security checks run from commit to cluster, all in GitHub Actions:
+
+| Step | Tool | Where |
+| --- | --- | --- |
+| Static analysis (SAST) | Semgrep with the Python, Dockerfile, GitHub Actions, OWASP Top Ten and secrets rule sets | `security.yml`: pull requests, `main` and weekly. Findings fail the job and appear in code scanning alerts. |
+| Filesystem and image scan | Trivy, CRITICAL and HIGH findings with a fix | `pr-checks.yml` |
+| SBOM | Syft, SPDX JSON | `pr-checks.yml` keeps one per pull request as a workflow artifact. For published images the SBOM is also attached to the image as a signed attestation. |
+| Image signing | Cosign keyless: the signature is tied to the workflow run through GitHub OIDC and recorded in the Rekor transparency log | `build-main.yml` and `release-prod.yml`, through `.github/actions/sign-and-attest`, which also verifies the signature and the attestation straight after signing |
+| Admission policies | Kyverno `ValidatingPolicy` and `ImageValidatingPolicy` (CEL) | `policies/kyverno`. `pr-checks.yml` runs the policy unit tests and checks the dev and prod chart renders; `admission-test.yml` installs Kyverno in a kind cluster and checks the policies end to end. |
+
+Signing and the signed-image admission check run for images published from `main` and from release tags, not for pull request builds.
+
+### Verify an image
+
+```bash
+cosign verify \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/ahmedbadawy4/helm-rest-api/\.github/workflows/(build-main\.yml@refs/heads/main|release-prod\.yml@refs/tags/v.+)$' \
+  ghcr.io/ahmedbadawy4/helm-rest-api:main
+```
+
+The SBOM travels with the image:
+
+```bash
+cosign verify-attestation --type spdxjson \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/ahmedbadawy4/helm-rest-api/\.github/workflows/(build-main\.yml@refs/heads/main|release-prod\.yml@refs/tags/v.+)$' \
+  ghcr.io/ahmedbadawy4/helm-rest-api:main \
+  | jq -r '.payload | @base64d | fromjson | .predicate.packages[].name' | head
+```
+
+### Admission policies (Kyverno)
+
+Two policies need Kyverno 1.20 or later, because they use its CEL policy types:
+
+- `policies/kyverno/workload-hardening.yaml` rejects Pods and workload controllers (Deployment, StatefulSet, DaemonSet, Job, CronJob) that run as root, run privileged, allow privilege escalation, keep Linux capabilities, write to the root filesystem, lack a seccomp profile, lack requests and a memory limit, use the `latest` tag or no tag, or use the host network, PID or IPC namespaces. These are the defaults the chart already sets.
+- `policies/kyverno/verify-image-signature.yaml` admits `ghcr.io/ahmedbadawy4/helm-rest-api` only when it carries a Cosign signature from this repository's `build-main.yml` (on `main`) or `release-prod.yml` (on a `v*` tag). Kyverno also pins the image to its digest.
+
+```bash
+kubectl apply -f policies/kyverno/workload-hardening.yaml -f policies/kyverno/verify-image-signature.yaml
+```
+
+Policy unit tests live next to the policies and run with the Kyverno CLI:
+
+```bash
+kyverno test policies/kyverno/tests
+```
+
+`tools/admission-test.sh` runs the end-to-end checks against any cluster that has Kyverno installed. It is what `admission-test.yml` runs in CI.
 
 ## Limits
 
@@ -195,3 +249,6 @@ This is a reference setup, not a finished platform. What it leaves to the enviro
 - **Image access:** the GHCR package has to be public, or the cluster needs the pull secret shown above.
 - **Traefik:** `tools/traefik-values.yaml` uses a `LoadBalancer` Service, and `--atomic` waits for an external address. On a local cluster without a load balancer, install with `make traefik-install TRAEFIK_VALUES="-f ./tools/traefik-values.yaml --set service.type=NodePort"`. The Traefik chart is not pinned unless `TRAEFIK_CHART_VERSION` is set.
 - **NetworkPolicy:** it only has an effect on a cluster whose network plugin enforces it.
+- **Signed releases only:** signing starts with the first build after it was added. `v0.1.0`, the tag `values-prod.yml` pins, was published before that and is rejected by `verify-image-signature`. Cut a new release (`make release-prod TAG=vX.Y.Z`) to get a signed tag for production.
+- **Policy scope:** both Kyverno policies match Pods in every namespace Kyverno watches. `verify-image-signature` uses `failurePolicy: Fail`, so Pods cannot be created while Kyverno is down. Narrow either policy with `matchConstraints.namespaceSelector`. The signer identity in `verify-image-signature.yaml` names this repository and has to change in a fork.
+- **Semgrep rules:** they come from the public Semgrep registry and can change between runs, so a scan can start failing without a code change.

@@ -1,0 +1,81 @@
+name: Admission Test
+
+# Runs the Kyverno policies in a kind cluster. Called from the pull request
+# checks (the image is built from the checkout and loaded into the cluster) and
+# from the main build (the image that was just signed and pushed).
+
+on:
+  workflow_call:
+    inputs:
+      image-repository:
+        description: Image the chart deploys. Empty builds the image from this checkout.
+        type: string
+        default: ""
+      image-tag:
+        description: Tag of that image.
+        type: string
+        default: ""
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  kind-kyverno:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KYVERNO_CHART_VERSION: 3.10.0
+      KIND_CLUSTER: policy-test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+
+      - name: Set up Docker Buildx
+        if: ${{ inputs.image-repository == '' }}
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build image (local)
+        if: ${{ inputs.image-repository == '' }}
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          tags: local/helm-rest-api:ci
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: ${{ env.KIND_CLUSTER }}
+
+      - name: Load image into the cluster
+        if: ${{ inputs.image-repository == '' }}
+        run: kind load docker-image local/helm-rest-api:ci --name "$KIND_CLUSTER"
+
+      - name: Install Kyverno
+        run: |
+          helm repo add kyverno https://kyverno.github.io/kyverno/
+          helm repo update kyverno
+          helm install kyverno kyverno/kyverno \
+            --version "$KYVERNO_CHART_VERSION" \
+            --namespace kyverno --create-namespace \
+            --wait --timeout 5m
+
+      - name: Run the admission checks
+        env:
+          IMAGE_REPOSITORY: ${{ inputs.image-repository || 'local/helm-rest-api' }}
+          IMAGE_TAG: ${{ inputs.image-tag || 'ci' }}
+          IMAGE_PULL_POLICY: ${{ inputs.image-repository == '' && 'Never' || 'IfNotPresent' }}
+        run: tools/admission-test.sh
+
+      - name: Cluster state
+        if: ${{ failure() }}
+        run: |
+          kubectl get pods --all-namespaces || true
+          kubectl get validatingpolicies.policies.kyverno.io,imagevalidatingpolicies.policies.kyverno.io -o yaml || true
+          kubectl --namespace kyverno logs deployment/kyverno-admission-controller --tail=200 || true
