@@ -93,9 +93,23 @@ expect_denied() {
 
 log "Apply the policies"
 kubectl create namespace "${TEST_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
-kubectl apply \
-  -f "${POLICY_DIR}/workload-hardening.yaml" \
-  -f "${POLICY_DIR}/verify-image-signature.yaml"
+# Kyverno validates policies through its own webhook, which can refuse
+# connections for a few seconds after the Helm release reports ready.
+applied=false
+for _ in $(seq 1 24); do
+  if kubectl apply \
+    -f "${POLICY_DIR}/workload-hardening.yaml" \
+    -f "${POLICY_DIR}/verify-image-signature.yaml"; then
+    applied=true
+    break
+  fi
+  echo "Kyverno webhook not ready, retrying in 5 seconds" >&2
+  sleep 5
+done
+if [ "${applied}" != "true" ]; then
+  echo "FAIL: the policies could not be applied" >&2
+  exit 1
+fi
 kubectl wait --timeout=180s --for=jsonpath='{.status.conditionStatus.ready}'=true \
   validatingpolicies.policies.kyverno.io/workload-hardening \
   imagevalidatingpolicies.policies.kyverno.io/verify-image-signature
