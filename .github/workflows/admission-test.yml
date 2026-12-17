@@ -2,7 +2,8 @@ name: Admission Test
 
 # Runs the Kyverno policies in a kind cluster. Called from the pull request
 # checks (the image is built from the checkout and loaded into the cluster) and
-# from the main build (the image that was just signed and pushed).
+# from the main build (the image that was just signed and pushed). It can also
+# be run by hand against any published tag, for example a release.
 
 on:
   workflow_call:
@@ -16,6 +17,15 @@ on:
         type: string
         default: ""
   workflow_dispatch:
+    inputs:
+      image-repository:
+        description: Published image to deploy, for example ghcr.io/ahmedbadawy4/helm-rest-api. Empty builds the image from the selected branch.
+        type: string
+        default: ""
+      image-tag:
+        description: Tag of that image, for example v0.2.0.
+        type: string
+        default: ""
 
 permissions:
   contents: read
