@@ -1,0 +1,42 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: workload-hardening
+policies:
+  - ../../workload-hardening.yaml
+resources:
+  - resources.yaml
+results:
+  - isValidatingPolicy: true
+    policy: workload-hardening
+    kind: Deployment
+    resources:
+      - good-deployment
+    result: pass
+  - isValidatingPolicy: true
+    policy: workload-hardening
+    kind: Pod
+    resources:
+      - good-pod
+    result: pass
+  - isValidatingPolicy: true
+    policy: workload-hardening
+    kind: Pod
+    resources:
+      - bad-root
+      - bad-privileged
+      - bad-privilege-escalation
+      - bad-capabilities
+      - bad-writable-rootfs
+      - bad-seccomp
+      - bad-no-resources
+      - bad-latest-tag
+      - bad-no-tag
+      - bad-host-network
+    result: fail
+  - isValidatingPolicy: true
+    policy: workload-hardening
+    kind: CronJob
+    resources:
+      - bad-cronjob-root
+    result: fail

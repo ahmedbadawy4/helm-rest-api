@@ -1,7 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/sign-and-attest
     schedule:
       interval: weekly
     commit-message:
@@ -28,5 +30,15 @@ updates:
       prefix: "chore(deps)"
     groups:
       pip:
+        patterns:
+          - "*"
+  - package-ecosystem: pip
+    directory: /.github/semgrep
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      semgrep:
         patterns:
           - "*"

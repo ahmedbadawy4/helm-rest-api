@@ -1,0 +1,61 @@
+name: Sign and attest image
+description: >-
+  Create an SBOM for a published image with Syft, sign the image with Cosign
+  (keyless, GitHub Actions OIDC), attach the SBOM as a signed attestation, then
+  verify the signature and the attestation against the identity of the calling
+  workflow. The calling job needs the permissions id-token: write and
+  packages: write, and must be logged in to the registry.
+
+inputs:
+  image:
+    description: Image name without tag or digest, for example ghcr.io/owner/repo
+    required: true
+  digest:
+    description: Digest of the pushed image, for example sha256:...
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+    - name: SBOM (Syft, SPDX)
+      uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      with:
+        image: ${{ inputs.image }}@${{ inputs.digest }}
+        format: spdx-json
+        output-file: sbom.spdx.json
+        artifact-name: sbom-${{ github.sha }}.spdx.json
+
+    - name: Sign, attest and verify
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ inputs.digest }}
+        IDENTITY: https://github.com/${{ github.workflow_ref }}
+        ISSUER: https://token.actions.githubusercontent.com
+      run: |
+        set -euo pipefail
+        ref="${IMAGE}@${DIGEST}"
+
+        cosign sign --yes "$ref"
+        cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$ref"
+
+        cosign verify \
+          --certificate-identity "$IDENTITY" \
+          --certificate-oidc-issuer "$ISSUER" \
+          "$ref" >/dev/null
+        cosign verify-attestation \
+          --type spdxjson \
+          --certificate-identity "$IDENTITY" \
+          --certificate-oidc-issuer "$ISSUER" \
+          "$ref" >/dev/null
+
+        {
+          echo "### Image signature"
+          echo
+          echo "Signed and verified: \`${ref}\`"
+          echo
+          echo "Signer identity: \`${IDENTITY}\`"
+        } >> "$GITHUB_STEP_SUMMARY"
