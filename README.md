@@ -252,3 +252,7 @@ This is a reference setup, not a finished platform. What it leaves to the enviro
 - **Signed releases only:** signing starts with the first build after it was added. `v0.1.0`, the tag `values-prod.yml` pins, was published before that and is rejected by `verify-image-signature`. Cut a new release (`make release-prod TAG=vX.Y.Z`) to get a signed tag for production.
 - **Policy scope:** both Kyverno policies match Pods in every namespace Kyverno watches. `verify-image-signature` uses `failurePolicy: Fail`, so Pods cannot be created while Kyverno is down. Narrow either policy with `matchConstraints.namespaceSelector`. The signer identity in `verify-image-signature.yaml` names this repository and has to change in a fork.
 - **Semgrep rules:** they come from the public Semgrep registry and can change between runs, so a scan can start failing without a code change.
+
+## License
+
+Copyright 2026 Ahmed Badawy. Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only). You may use, change and share it under those terms, and if you run a changed version as a network service you must offer its source to the users of that service. See [LICENSE](LICENSE).
